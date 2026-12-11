@@ -60,7 +60,16 @@ const fill=new THREE.DirectionalLight(0x9fc0e6,.55);fill.position.set(1,-3,5);sc
 scene.environmentIntensity=.45;
 
 /* ---------- plate: live footage or procedural dusk sky ---------- */
-const videoTex=new THREE.VideoTexture(video);videoTex.colorSpace=THREE.SRGBColorSpace;videoTex.minFilter=THREE.LinearFilter;videoTex.generateMipmaps=false;
+const frameCanvas=document.createElement('canvas');frameCanvas.width=frameCanvas.height=2;const fctx=frameCanvas.getContext('2d',{alpha:false});
+const videoTex=new THREE.CanvasTexture(frameCanvas);videoTex.colorSpace=THREE.SRGBColorSpace;videoTex.minFilter=THREE.LinearFilter;videoTex.magFilter=THREE.LinearFilter;videoTex.generateMipmaps=false;
+let lastVideoT=-1,lastPump=0;
+function pumpVideo(now){
+  if(S.mode==='demo'||video.readyState<2||!video.videoWidth)return;
+  if(video.currentTime===lastVideoT&&now-lastPump<200)return;lastVideoT=video.currentTime;lastPump=now;
+  const k=Math.min(1,1280/Math.max(video.videoWidth,video.videoHeight)),w=Math.round(video.videoWidth*k),h=Math.round(video.videoHeight*k);
+  if(frameCanvas.width!==w||frameCanvas.height!==h){frameCanvas.width=w;frameCanvas.height=h;videoTex.dispose()}
+  try{fctx.drawImage(video,0,0,w,h);videoTex.needsUpdate=true}catch(e){}
+}
 const plateU={tVideo:{value:videoTex},uUse:{value:0},uScale:{value:new THREE.Vector2(1,1)},uMirror:{value:0},uTime:{value:0},uAspect:{value:1},uBoost:{value:.55}};
 const plate=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({uniforms:plateU,depthTest:false,depthWrite:false,toneMapped:false,
   vertexShader:`varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,1.,1.);}`,
@@ -202,7 +211,7 @@ function updatePlateFit(){
   const va=video.videoWidth?video.videoWidth/video.videoHeight:W/H,fa=W/H;
   if(va>fa)plateU.uScale.value.set(fa/va,1);else plateU.uScale.value.set(1,va/fa);
 }
-window.addEventListener('resize',()=>{if(!rec)resize()});video.addEventListener('resize',()=>{videoTex.dispose();if(!rec)resize();updatePlateFit()});
+window.addEventListener('resize',()=>{if(!rec)resize()});video.addEventListener('resize',()=>{if(!rec)resize();updatePlateFit()});
 
 /* ---------- flock ---------- */
 const CAP=320,HERO=6;let hi=null,lo=null;
@@ -562,7 +571,7 @@ let last=performance.now(),slow=0,fpsT=0,frames=0;
 function frame(now){
   requestAnimationFrame(frame);if(!hi)return;
   const dt=Math.max(0,Math.min(.08,(now-last)/1000));last=now;
-  simulate(now,dt);matchLight(now);
+  pumpVideo(now);simulate(now,dt);matchLight(now);
   plateU.uTime.value=clock;lensPass.uniforms.uTime.value=clock;finalPass.uniforms.uTime.value=clock;
   if(dofPass)dofPass.uniforms.uFocus.value=heroDist;
   caps.update(now);drawGuide(now);drawMask(now);

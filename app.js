@@ -8,7 +8,7 @@ import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
 import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
 
 const $=id=>document.getElementById(id);
-const stage=$('stage'),canvas=$('view'),video=$('src');
+const stage=$('stage'),canvas=$('view'),video=$('src'),guide=$('guide'),gctx=guide.getContext('2d');
 const q=new URLSearchParams(location.search);
 const clamp=THREE.MathUtils.clamp,lerp=THREE.MathUtils.lerp;
 const isMobile=/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.maxTouchPoints>1&&Math.min(screen.width,screen.height)<900);
@@ -33,7 +33,7 @@ const LOOKS={
   clean:{sat:1,con:1.02,tone:0,sh:[.5,.5,.5],hi:[.5,.5,.5],exp:1}
 };
 const S={mode:'demo',tierName:q.get('tier')||'auto',tier:null,lens:'35',look:'copper',bloom:.55,flare:.55,dof:.6,grain:.28,trans:.6,
-  count:14,behavior:'auto',aspect:'fill',size:1080,mirror:true,micRec:false};
+  count:14,behavior:'auto',aspect:'fill',size:1080,mirror:true,micRec:false,rear:isMobile,guide:true};
 S.tier=TIERS[S.tierName]||(isMobile?TIERS.low:TIERS.high);
 if(q.get('size'))S.size=+q.get('size');else if(isMobile)S.size=720;
 
@@ -187,6 +187,7 @@ function resize(){
   const sw=stage.clientWidth,sh=stage.clientHeight,a=frameAspect();
   let cw=sw,ch=sw/a;if(ch>sh){ch=sh;cw=sh*a}
   Object.assign(canvas.style,{left:(sw-cw)/2+'px',top:(sh-ch)/2+'px',width:cw+'px',height:ch+'px'});
+  Object.assign(guide.style,{left:(sw-cw)/2+'px',top:(sh-ch)/2+'px',width:cw+'px',height:ch+'px'});guide.width=Math.round(cw);guide.height=Math.round(ch);
   const short=S.size,nw=a>=1?Math.round(short*a/2)*2:short,nh=a>=1?short:Math.round(short/a/2)*2;
   let w=nw,h=nh;
   if(S.aspect==='fill'&&!rec){const dpr=Math.min(window.devicePixelRatio||1,2),k=Math.min(1,(short*Math.max(a,1/a))/(Math.max(cw,ch)*dpr));w=Math.round(cw*dpr*k/2)*2;h=Math.round(ch*dpr*k/2)*2}
@@ -222,10 +223,14 @@ function simulate(now,dt){
     const target=live.length?live[i%live.length]:pointer;
     const g=S.behavior==='auto'?(now<releaseUntil?'release':interactive?target.gesture:'orbit'):S.behavior;
     const spread=({gather:.19,pinch:.19,fist:.27,point:.34,follow:.36,release:1.32,open:1.32})[g]??.82;
-    const cx=interactive?(g==='point'?target.tipX??target.x:target.x):0,cy=interactive?(g==='point'?target.tipY??target.y:target.y):.10;
+    let cx=0,cy=.10,sp=spread;
+    if(interactive){cx=target.x;cy=target.y;
+      if(g==='point'){cx=target.tipX??target.x;cy=target.tipY??target.y}
+      else if(g==='pinch'&&target.pinch){cx=target.pinch.x;cy=target.pinch.y}
+      else if(g==='open'&&target.tips){const tp=target.tips[hero?1:(Math.floor(i/Math.max(1,live.length))%5)];cx=tp.x;cy=tp.y;sp=.36}}
     const radius=hero?.21:a.radius;
-    const tx=cx+Math.cos(t)*radius*spread*(interactive?.89:1.18),ty=cy+Math.sin(t+.53)*radius*spread*.71+(hero?-.065:.08*Math.sin(a.orbit));
-    const ease=1-Math.exp(-dt*(interactive?2:.95));
+    const tx=cx+Math.cos(t)*radius*sp*(interactive?.89:1.18),ty=cy+Math.sin(t+.53)*radius*sp*.71+(hero?-.065:.08*Math.sin(a.orbit));
+    const ease=1-Math.exp(-dt*(live.length?3.4:interactive?2:.95));
     if(!a.init){a.x=tx;a.y=ty;a.init=true}
     const dx=tx-a.x,dy=ty-a.y;a.x+=dx*ease;a.y+=dy*ease;
     const z=a.depth+Math.sin(t*.8)*.55,halfH=(camZ-z)*tanH;
@@ -253,7 +258,7 @@ stage.addEventListener('pointermove',steer);
 stage.addEventListener('pointerdown',e=>{if(e.target!==canvas&&e.target!==stage)return;steer(e);releaseUntil=performance.now()+620;closeSheet()});
 
 /* ---------- hand tracking ---------- */
-let detector=null,epoch=0,polling=false,prevHands=new Map(),stream=null,clipURL=null;
+let detector=null,epoch=0,polling=false,prevHands=new Map(),stream=null,clipURL=null,trackerReady=false;
 function gestureOf(p){
   const ext=[8,12,16,20].map((tip,i)=>{const pip=[6,10,14,18][i];return Math.hypot(p[tip].x-p[0].x,p[tip].y-p[0].y)>Math.hypot(p[pip].x-p[0].x,p[pip].y-p[0].y)*1.11});
   const pinch=Math.hypot(p[4].x-p[8].x,p[4].y-p[8].y)/(Math.hypot(p[5].x-p[17].x,p[5].y-p[17].y)+1e-6),n=ext.filter(Boolean).length;
@@ -268,9 +273,10 @@ function onResults(res){
     const ids=[0,5,9,13,17],palm={x:ids.reduce((s,k)=>s+p[k].x,0)/5,y:ids.reduce((s,k)=>s+p[k].y,0)/5};
     const xy=toFrame(palm),tip=toFrame(p[8]),side=res.multiHandedness?.[i]?.label||String(i),old=prevHands.get(side);
     const sx=old?old.x*.52+xy.x*.48:xy.x,sy=old?old.y*.52+xy.y*.48:xy.y,tx=old?old.tipX*.48+tip.x*.52:tip.x,ty=old?old.tipY*.48+tip.y*.52:tip.y;
-    const e={id:side,x:sx,y:sy,tipX:tx,tipY:ty,gesture:gestureOf(p),ts:now};tracks.push(e);prevHands.set(side,e);
+    const pts=p.map(toFrame),tips=[4,8,12,16,20].map((k,j)=>{const o=old?.tips?.[j],n=pts[k];return o?{x:o.x*.45+n.x*.55,y:o.y*.45+n.y*.55}:n});
+    const e={id:side,x:sx,y:sy,tipX:tx,tipY:ty,gesture:gestureOf(p),ts:now,pts,tips,pinch:{x:(pts[4].x+pts[8].x)/2,y:(pts[4].y+pts[8].y)/2}};tracks.push(e);prevHands.set(side,e);
   });
-  hands=tracks;lastTrackAt=now;
+  hands=tracks;lastTrackAt=now;trackerReady=true;
   status(`${tracks.length} hand${tracks.length===1?'':'s'} tracked`,tracks.length?tracks.map(t=>t.gesture).join(' + '):(S.mode==='clip'?'Flock cruising over your clip':'Show a hand to guide the flock'));
 }
 async function track(ep){
@@ -285,10 +291,19 @@ async function track(ep){
       if(video.readyState<2||video.currentTime===prevT||performance.now()-lastMs<gap)continue;
       prevT=video.currentTime;lastMs=performance.now();await detector.send({image:video});
     }
-  }catch(e){console.warn('tracker',e);if(ep===epoch){status('Pointer control','Hand tracker unavailable, drag to guide the flock')}}
+  }catch(e){console.warn('tracker',e);if(ep===epoch){status('Tracker failed','Drag to guide the flock');toast('Hand tracker could not start: '+(e&&e.message||e)+'. Reload the page and try again.',8000)}}
   finally{polling=false;if(ep!==epoch&&S.mode!=='demo')track(epoch)}
 }
 
+const BONES=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
+let guideDirty=false;
+function drawGuide(now){
+  const live=now-lastTrackAt<620?hands:[];if(!live.length||!S.guide||S.mode==='demo'){if(guideDirty){gctx.clearRect(0,0,guide.width,guide.height);guideDirty=false}return}
+  const w=guide.width,h=guide.height,X=p=>(p.x*.5+.5)*w,Y=p=>(.5-p.y*.5)*h;gctx.clearRect(0,0,w,h);guideDirty=true;
+  for(const hd of live){if(!hd.pts)continue;gctx.lineWidth=1.5;gctx.strokeStyle='rgba(255,236,210,.55)';gctx.beginPath();
+    for(const[a,b]of BONES){gctx.moveTo(X(hd.pts[a]),Y(hd.pts[a]));gctx.lineTo(X(hd.pts[b]),Y(hd.pts[b]))}gctx.stroke();
+    for(const tp of hd.tips){gctx.fillStyle='#e8a56c';gctx.beginPath();gctx.arc(X(tp),Y(tp),5,0,6.283);gctx.fill();gctx.strokeStyle='rgba(20,16,13,.7)';gctx.lineWidth=1;gctx.stroke()}}
+}
 /* ---------- sources ---------- */
 function endMode(){
   epoch++;if(rec)stopRec();
@@ -304,11 +319,11 @@ async function startCamera(){
   endMode();const ep=epoch;status('Camera','Waiting for permission');
   try{
     if(!navigator.mediaDevices?.getUserMedia)throw new Error('no camera api');
-    const got=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false});
+    const got=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:S.rear?'environment':'user'},width:{ideal:1280},height:{ideal:720}},audio:false});
     if(ep!==epoch){got.getTracks().forEach(t=>t.stop());return}
     stream=got;video.srcObject=got;video.muted=true;video.loop=false;await video.play();if(ep!==epoch)return;
-    S.mode='camera';plateU.uUse.value=1;plateU.uMirror.value=S.mirror?1:0;$('camBtn').classList.add('on');$('camBtn').textContent='Stop camera';$('demoBtn').classList.remove('on');
-    resize();updatePlateFit();status('Camera','Preparing hand detection');track(ep);
+    S.mode='camera';plateU.uUse.value=1;plateU.uMirror.value=(S.mirror&&!S.rear)?1:0;$('camBtn').classList.add('on');$('camBtn').textContent='Stop camera';$('demoBtn').classList.remove('on');
+    resize();updatePlateFit();status('Camera',trackerReady?'Show a hand to guide the flock':'Loading hand tracker, the first time takes a moment');track(ep);
   }catch(e){if(ep===epoch){demo();toast('Camera unavailable. Allow camera access for this site, or load a video.')}}
 }
 async function loadClip(file){
@@ -466,7 +481,9 @@ $('count').oninput=e=>{S.count=+e.target.value;$('countOut').textContent=S.count
 $('trans').oninput=()=>{S.trans=pct('trans');applyLook()};
 for(const k of['bloom','flare','dof','grain'])$(k).oninput=()=>{S[k]=pct(k);applyLook()};
 $('tier').value=S.tierName;$('tier').onchange=e=>setTier(e.target.value);
-$('mirror').onchange=e=>{S.mirror=e.target.checked;if(S.mode==='camera')plateU.uMirror.value=S.mirror?1:0};
+$('mirror').onchange=e=>{S.mirror=e.target.checked;if(S.mode==='camera')plateU.uMirror.value=(S.mirror&&!S.rear)?1:0};
+$('rear').checked=S.rear;$('rear').onchange=e=>{S.rear=e.target.checked;if(S.mode==='camera'){S.mode='x';startCamera()}};
+$('guideOn').onchange=e=>{S.guide=e.target.checked};
 $('micRec').onchange=e=>S.micRec=e.target.checked;
 $('camBtn').onclick=startCamera;$('demoBtn').onclick=demo;$('clipInput').onchange=e=>{loadClip(e.target.files[0]);e.target.value=''};
 $('capOn').onchange=e=>{caps.on=e.target.checked;if(caps.on&&!caps.cues.length&&caps.src==='text'){if(!$('capText').value)$('capText').value=caps.lang==='ar-EG'?'السرب بيتبع إيدك\nافتح كفك وسيبهم يطيروا':'The flock follows your hand\nOpen your palm and let them go';caps.parse($('capText').value)}caps.mic(caps.on&&caps.src==='mic');caps.restart();caps.dirty=true};
@@ -500,7 +517,7 @@ function frame(now){
   simulate(now,dt);matchLight(now);
   plateU.uTime.value=clock;lensPass.uniforms.uTime.value=clock;finalPass.uniforms.uTime.value=clock;
   if(dofPass)dofPass.uniforms.uFocus.value=heroDist;
-  caps.update(now);
+  caps.update(now);drawGuide(now);
   if(rec){const s=Math.floor((now-rec.t0)/1000);$('recTime').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
   composer.render();
   frames++;if(now-fpsT>2000){const fps=frames*1000/(now-fpsT);fpsT=now;frames=0;window.__fps=fps;
@@ -527,6 +544,6 @@ async function init(){
   if(q.get('aspect')){S.aspect=q.get('aspect');setSeg('aspect',S.aspect);resize()}
   boot(1,'Ready');$('boot').classList.add('off');setTimeout(()=>$('boot').remove(),700);
   demo();wake();requestAnimationFrame(frame);
-  window.app={S,caps,resize,applyLook,startRec,stopRec,loadClip,pointer,get size(){return[W,H]}};
+  window.app={S,caps,fakeHands:onResults,resize,applyLook,startRec,stopRec,loadClip,pointer,get size(){return[W,H]}};
 }
 init().catch(e=>{console.error(e);boot(0,'Could not start: '+(e.message||e))});

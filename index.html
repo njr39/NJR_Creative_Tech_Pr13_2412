@@ -15,6 +15,7 @@
 <main id="stage">
   <video id="src" playsinline muted preload="metadata"></video>
   <canvas id="view" aria-label="Interactive 3D Pteranodon flock"></canvas>
+  <canvas id="guide" aria-hidden="true"></canvas>
 
   <header class="chrome" id="top">
     <div class="mark"><span class="kicker">Hand Swarm</span><b>Pteranodon</b></div>
@@ -34,8 +35,10 @@
         <label class="btn file">Load video<input id="clipInput" type="file" accept="video/*"></label>
         <button class="btn" id="demoBtn">Pointer</button>
       </div>
-      <p class="hint">Camera tracks your hands. Open palm releases, pinch gathers, point leads, fist tightens.</p>
-      <label class="line"><span>Mirror camera</span><input type="checkbox" id="mirror" checked></label>
+      <p class="hint">Camera tracks every finger. Open hand: the flock rides your fingertips. Pinch gathers, point leads, fist tightens.</p>
+      <label class="line"><span>Rear camera</span><input type="checkbox" id="rear"></label>
+      <label class="line"><span>Mirror front camera</span><input type="checkbox" id="mirror" checked></label>
+      <label class="line"><span>Show hand guide (not recorded)</span><input type="checkbox" id="guideOn" checked></label>
     </div>
 
     <div class="panel" data-panel="flock">

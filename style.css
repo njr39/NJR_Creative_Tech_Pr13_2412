@@ -16,6 +16,7 @@ html,body{margin:0;height:100%;background:var(--ink);color:var(--bone);overflow:
 #stage{position:fixed;inset:0;overflow:hidden;touch-action:none;background:#050505;user-select:none;-webkit-user-select:none}
 #src{position:absolute;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none}
 #view{position:absolute;display:block;background:#000}
+#guide{position:absolute;z-index:2;pointer-events:none}
 .kicker{font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:var(--copper)}
 .detail{font-size:11px;color:var(--dim);font-weight:600}
 .chrome{transition:opacity .45s ease,transform .45s ease}

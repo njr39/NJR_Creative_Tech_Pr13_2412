@@ -81,28 +81,31 @@ const plate=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial
 plate.frustumCulled=false;plate.renderOrder=-10;scene.add(plate);
 
 /* ---------- creature material ---------- */
-const shared={uSunV:{value:new THREE.Vector3(0,0,-1)},uSunCol:{value:new THREE.Color(1,.6,.36)},uTrans:{value:.6},uFar:{value:FAR}};
+const maskCanvas=document.createElement('canvas');maskCanvas.width=256;maskCanvas.height=256;const mk=maskCanvas.getContext('2d');
+const maskTex=new THREE.CanvasTexture(maskCanvas);maskTex.colorSpace=THREE.NoColorSpace;maskTex.minFilter=THREE.LinearFilter;maskTex.magFilter=THREE.LinearFilter;maskTex.generateMipmaps=false;
+const shared={tMask:{value:maskTex},uInvRes:{value:new THREE.Vector2(1,1)},uSunV:{value:new THREE.Vector3(0,0,-1)},uSunCol:{value:new THREE.Color(1,.6,.36)},uTrans:{value:.6},uFar:{value:FAR}};
 function creatureMaterial(src){
   const m=src.clone();m.side=THREE.DoubleSide;m.roughness=1;m.metalness=0;m.envMapIntensity=1;if(m.normalScale)m.normalScale.set(1.25,1.25);
   m.onBeforeCompile=sh=>{
     Object.assign(sh.uniforms,shared);
     sh.vertexShader=sh.vertexShader.replace('#include <common>',`#include <common>
-attribute vec2 _wing;attribute vec4 flight;varying vec2 vWing;varying float vTone;varying float vDepthN;uniform float uFar;
+attribute vec2 _wing;attribute vec4 flight;varying vec2 vWing;varying float vTone;varying float vDepthN;varying float vBehind;uniform float uFar;
 float wingAngle(float a){float beat=sin(flight.x-.7*a);
   return .10+flight.y*(.50*beat+.26*smoothstep(.25,1.,a)*sin(flight.x-1.1))+.035*sin(flight.x*.47+flight.z*6.)*smoothstep(.1,1.,a);}
 mat2 rot2(float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c);}`)
     .replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
 {float wA=_wing.x;float k=smoothstep(0.,.1,wA);if(k>0.)objectNormal.xy=rot2(sign(position.x)*wingAngle(wA)*k)*objectNormal.xy;}`)
     .replace('#include <begin_vertex>',`#include <begin_vertex>
-vWing=_wing;vTone=flight.z;
+vWing=_wing;vTone=flight.z;vBehind=flight.w;
 {float wA=_wing.x;float k=smoothstep(0.,.1,wA);if(k>0.){vec2 sh=vec2(sign(position.x)*.15,.0);
   transformed.xy=rot2(sign(position.x)*wingAngle(wA)*k)*(position.xy-sh)+sh;
   transformed.y+=.07*flight.y*sin(flight.x-1.0*wA-1.3*_wing.y)*_wing.y*wA;}}`)
     .replace('#include <project_vertex>',`#include <project_vertex>
 vDepthN=1.-clamp(-mvPosition.z/uFar,0.,.998);`);
     sh.fragmentShader=sh.fragmentShader.replace('#include <common>',`#include <common>
-varying vec2 vWing;varying float vTone;varying float vDepthN;uniform vec3 uSunV;uniform vec3 uSunCol;uniform float uTrans;`)
+varying vec2 vWing;varying float vTone;varying float vDepthN;varying float vBehind;uniform vec3 uSunV;uniform vec3 uSunCol;uniform float uTrans;uniform sampler2D tMask;uniform vec2 uInvRes;`)
     .replace('#include <color_fragment>',`#include <color_fragment>
+if(vBehind>.5&&texture2D(tMask,gl_FragCoord.xy*uInvRes).r>.42)discard;
 diffuseColor.rgb*=mix(vec3(.86,.84,.83),vec3(1.12,1.05,.97),vTone);`)
     .replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
 roughnessFactor=max(roughnessFactor,.58);`)
@@ -112,7 +115,7 @@ roughnessFactor=max(roughnessFactor,.58);`)
     .replace('#include <dithering_fragment>',`#include <dithering_fragment>
 gl_FragColor.a=vDepthN;`);
   };
-  m.customProgramCacheKey=()=>'ptera-v1';
+  m.customProgramCacheKey=()=>'ptera-v2';
   return m;
 }
 
@@ -193,7 +196,7 @@ function resize(){
   if(S.aspect==='fill'&&!rec){const dpr=Math.min(window.devicePixelRatio||1,2),k=Math.min(1,(short*Math.max(a,1/a))/(Math.max(cw,ch)*dpr));w=Math.round(cw*dpr*k/2)*2;h=Math.round(ch*dpr*k/2)*2}
   if(w===W&&h===H)return;W=Math.max(2,w);H=Math.max(2,h);
   renderer.setSize(W,H,false);camera.aspect=W/H;camera.updateProjectionMatrix();
-  plateU.uAspect.value=W/H;buildComposer();updatePlateFit();caps.dirty=true;
+  plateU.uAspect.value=W/H;shared.uInvRes.value.set(1/W,1/H);{const mh=Math.max(64,Math.round(256*H/W));if(maskCanvas.height!==mh){maskCanvas.height=mh;maskTex.dispose();maskDirty=true}}buildComposer();updatePlateFit();caps.dirty=true;
 }
 function updatePlateFit(){
   const va=video.videoWidth?video.videoWidth/video.videoHeight:W/H,fa=W/H;
@@ -222,7 +225,7 @@ function simulate(now,dt){
   const count=Math.min(S.count,S.tier.maxFlock),asp=camera.aspect,camZ=camera.position.z,tanH=Math.tan(THREE.MathUtils.degToRad(camera.fov/2));
   const H=live.length,sdt=Math.max(dt,.004);
   for(let i=0;i<count;i++){
-    const a=animals[i],hero=i===0,t=clock*a.rateOrbit+a.orbit;let px,py,pz,handMode=false;
+    const a=animals[i],hero=i===0,t=clock*a.rateOrbit+a.orbit;let px,py,pz,handMode=false,behind=0;
     if(H&&S.behavior==='auto'){
       // live hands: every animal flies a tilted 3D orbit around a palm or a fingertip
       handMode=true;const hd=live[i%H],j=Math.floor(i/H),pts=hd.pts;
@@ -232,7 +235,7 @@ function simulate(now,dt){
       const c=g==='pinch'?hd.pinch:onPalm?hd:(hero||g==='point')?pts[8]:hd.tips[j%5];
       const zc=hero?-1.5:a.zNear,hh=(camZ-zc)*tanH,w=clock*a.rateOrbit*7.5*a.dir+a.orbit;
       const R=size*hh*(onPalm?1.25:.5)*(.65+a.radius*.7)*gf;
-      px=c.x*hh*asp+Math.cos(w)*R;py=c.y*hh+Math.sin(w)*R*a.tilt+.25*R*Math.sin(w*2.3+a.orbit);pz=zc+Math.sin(w)*R*a.zr;
+      px=c.x*hh*asp+Math.cos(w)*R;py=c.y*hh+Math.sin(w)*R*a.tilt+.25*R*Math.sin(w*2.3+a.orbit);pz=zc+Math.sin(w)*R*a.zr;a.zc=zc;
     }else{
       const target=pointer;
       const g=S.behavior==='auto'?(now<releaseUntil?'release':interactive?target.gesture:'orbit'):S.behavior;
@@ -245,6 +248,7 @@ function simulate(now,dt){
     const ease=1-Math.exp(-dt*(handMode?3.2:interactive?2:.95)),ez=1-Math.exp(-dt*1.6);
     const ox=a.wx,oy=a.wy,oz=a.wz;a.wx+=(px-a.wx)*ease;a.wy+=(py-a.wy)*ease;a.wz+=(pz-a.wz)*ez;
     const kv=1-Math.exp(-dt*6);a.vx+=((a.wx-ox)/sdt-a.vx)*kv;a.vy+=((a.wy-oy)/sdt-a.vy)*kv;a.vz+=((a.wz-oz)/sdt-a.vz)*kv;
+    if(handMode&&a.wz<a.zc)behind=1;
     const halfH=(camZ-a.wz)*tanH;xf.position.set(a.wx,a.wy+.055*Math.sin(a.phase),a.wz);
     const sp=Math.hypot(a.vx,a.vy,a.vz);let yawT,pitchT,bankT;
     if(handMode||sp>1.2){const hz=Math.hypot(a.vx,a.vz);yawT=sp>.15?Math.atan2(a.vx,a.vz):a.yaw;pitchT=clamp(-Math.atan2(a.vy,hz+.001)*.75,-.7,.7)}
@@ -258,7 +262,7 @@ function simulate(now,dt){
     // flap hard when climbing or turning, glide when level or descending
     const effort=clamp(.35+a.vy*.22+Math.abs(a.bank)*.5,0,1),cruise=THREE.MathUtils.smoothstep(Math.sin(clock*.48+a.orbit),-.62,.26);
     const glide=handMode||sp>1.2?effort:cruise;a.amp=(a.amp??.5)+(glide-(a.amp??.5))*(1-Math.exp(-dt*3));
-    a.phase+=dt*a.rate*(.8+.35*a.amp);B.flight.setXYZW(slot,a.phase,.09+.67*a.amp,a.tone,0);
+    a.phase+=dt*a.rate*(.8+.35*a.amp);B.flight.setXYZW(slot,a.phase,.09+.67*a.amp,a.tone,behind);
     if(hero)heroDist=lerp(heroDist,camZ-a.wz,1-Math.exp(-dt*3));
   }
   hi.mesh.count=Math.min(HERO,count);lo.mesh.count=Math.max(0,count-HERO);
@@ -322,7 +326,22 @@ async function track(ep){
 }
 
 const BONES=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
-let guideDirty=false;
+let guideDirty=false,maskDirty=false,maskStamp=0;
+function drawMask(now){
+  const live=now-lastTrackAt<620?hands:[];
+  if(!live.length||S.mode==='demo'){if(maskDirty){mk.clearRect(0,0,maskCanvas.width,maskCanvas.height);mk.fillStyle='#000';mk.fillRect(0,0,maskCanvas.width,maskCanvas.height);maskTex.needsUpdate=true;maskDirty=false}return}
+  if(maskStamp===lastTrackAt)return;maskStamp=lastTrackAt;maskDirty=true;
+  const w=maskCanvas.width,h=maskCanvas.height,X=q=>(q.x*.5+.5)*w,Y=q=>(.5-q.y*.5)*h;
+  mk.filter='none';mk.fillStyle='#000';mk.fillRect(0,0,w,h);try{mk.filter='blur(1.5px)'}catch(e){}
+  mk.fillStyle=mk.strokeStyle='#fff';mk.lineCap=mk.lineJoin='round';
+  for(const hd of live){const P=hd.pts;if(!P)continue;const d=Math.max(2,Math.hypot(X(P[5])-X(P[9]),Y(P[5])-Y(P[9])));
+    mk.beginPath();[0,1,2,5,9,13,17].forEach((k,n)=>n?mk.lineTo(X(P[k]),Y(P[k])):mk.moveTo(X(P[k]),Y(P[k])));mk.closePath();mk.fill();mk.lineWidth=d*.95;mk.stroke();
+    for(const[ch,wd]of[[[1,2,3,4],1.15],[[5,6,7,8],1.02],[[9,10,11,12],1.02],[[13,14,15,16],.98],[[17,18,19,20],.86]]){mk.lineWidth=d*wd;mk.beginPath();ch.forEach((k,n)=>n?mk.lineTo(X(P[k]),Y(P[k])):mk.moveTo(X(P[k]),Y(P[k])));mk.stroke()}
+    // forearm: continues from the wrist, away from the knuckles
+    const wx=X(P[0]),wy=Y(P[0]),kx=(X(P[5])+X(P[17]))/2,ky=(Y(P[5])+Y(P[17]))/2,pw=Math.hypot(X(P[5])-X(P[17]),Y(P[5])-Y(P[17]));
+    mk.lineWidth=Math.max(d*2.2,pw*1.05);mk.lineCap='butt';mk.beginPath();mk.moveTo(wx,wy);mk.lineTo(wx+(wx-kx)*2.4,wy+(wy-ky)*2.4);mk.stroke();mk.lineCap='round'}
+  mk.filter='none';maskTex.needsUpdate=true;
+}
 function drawGuide(now){
   const live=now-lastTrackAt<620?hands:[];if(!live.length||!S.guide||S.mode==='demo'){if(guideDirty){gctx.clearRect(0,0,guide.width,guide.height);guideDirty=false}return}
   const w=guide.width,h=guide.height,X=p=>(p.x*.5+.5)*w,Y=p=>(.5-p.y*.5)*h;gctx.clearRect(0,0,w,h);guideDirty=true;
@@ -546,7 +565,7 @@ function frame(now){
   simulate(now,dt);matchLight(now);
   plateU.uTime.value=clock;lensPass.uniforms.uTime.value=clock;finalPass.uniforms.uTime.value=clock;
   if(dofPass)dofPass.uniforms.uFocus.value=heroDist;
-  caps.update(now);drawGuide(now);
+  caps.update(now);drawGuide(now);drawMask(now);
   if(rec){const s=Math.floor((now-rec.t0)/1000);$('recTime').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
   composer.render();
   frames++;if(now-fpsT>2000){const fps=frames*1000/(now-fpsT);fpsT=now;frames=0;window.__fps=fps;

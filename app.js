@@ -209,6 +209,7 @@ const animals=Array.from({length:CAP},(_,i)=>{
   const scale=i===0?1.6:i<4?1.0+rnd()*.38:.52+rnd()*.9;
   return{depth,scale,phase:rnd()*6.28,rate:(2.3+rnd()*.9)/Math.sqrt(scale),orbit:i===0?2.2:i===1?.37:i===2?3.75:i===3?1.3:i*2.39996,
     rateOrbit:.095+rnd()*.11,radius:.29+rnd()*.58,x:0,y:0,yaw:-.72,bank:0,init:false,tone:rnd()}});
+const ORDER=[8,4,12,16,20,6,10,14,18,2,5,9,13,17,0,7,11,15,19,3,1];
 const xf=new THREE.Object3D();xf.rotation.order='YXZ';
 function batch(geo,mat,cap){
   const g=geo.clone(),flight=new THREE.InstancedBufferAttribute(new Float32Array(cap*4),4);flight.setUsage(THREE.DynamicDrawUsage);g.setAttribute('flight',flight);
@@ -227,7 +228,7 @@ function simulate(now,dt){
     if(interactive){cx=target.x;cy=target.y;
       if(g==='point'){cx=target.tipX??target.x;cy=target.tipY??target.y}
       else if(g==='pinch'&&target.pinch){cx=target.pinch.x;cy=target.pinch.y}
-      else if(g==='open'&&target.tips){const tp=target.tips[hero?1:(Math.floor(i/Math.max(1,live.length))%5)];cx=tp.x;cy=tp.y;sp=.36}}
+      else if(g==='open'&&target.pts){const tp=target.pts[hero?8:ORDER[Math.floor(i/Math.max(1,live.length))%21]];cx=tp.x;cy=tp.y;sp=.13}}
     const radius=hero?.21:a.radius;
     const tx=cx+Math.cos(t)*radius*sp*(interactive?.89:1.18),ty=cy+Math.sin(t+.53)*radius*sp*.71+(hero?-.065:.08*Math.sin(a.orbit));
     const ease=1-Math.exp(-dt*(live.length?3.4:interactive?2:.95));
@@ -267,25 +268,35 @@ function gestureOf(p){
 function toFrame(p){                         // video-normalised point -> frame NDC, honouring cover crop and mirror
   const sc=plateU.uScale.value;let x=(p.x-.5)/sc.x+.5,y=(p.y-.5)/sc.y+.5;if(plateU.uMirror.value>.5)x=1-x;return{x:2*x-1,y:1-2*y};
 }
+class Euro{constructor(){this.x=null;this.dx=0}
+  f(v,dt){if(this.x===null){this.x=v;return v}const al=c=>1/(1+1/(6.2832*c*dt));const dv=(v-this.x)/dt;this.dx+=al(1)*(dv-this.dx);this.x+=al(1.8+3.2*Math.abs(this.dx))*(v-this.x);return this.x}}
+const handFilters=new Map();
 function onResults(res){
-  if(S.mode==='demo')return;const now=performance.now(),tracks=[];
+  if(S.mode==='demo')return;const now=performance.now(),tracks=[],used=new Set();
   (res.multiHandLandmarks||[]).slice(0,2).forEach((p,i)=>{
-    const ids=[0,5,9,13,17],palm={x:ids.reduce((s,k)=>s+p[k].x,0)/5,y:ids.reduce((s,k)=>s+p[k].y,0)/5};
-    const xy=toFrame(palm),tip=toFrame(p[8]),side=res.multiHandedness?.[i]?.label||String(i),old=prevHands.get(side);
-    const sx=old?old.x*.52+xy.x*.48:xy.x,sy=old?old.y*.52+xy.y*.48:xy.y,tx=old?old.tipX*.48+tip.x*.52:tip.x,ty=old?old.tipY*.48+tip.y*.52:tip.y;
-    const pts=p.map(toFrame),tips=[4,8,12,16,20].map((k,j)=>{const o=old?.tips?.[j],n=pts[k];return o?{x:o.x*.45+n.x*.55,y:o.y*.45+n.y*.55}:n});
-    const e={id:side,x:sx,y:sy,tipX:tx,tipY:ty,gesture:gestureOf(p),ts:now,pts,tips,pinch:{x:(pts[4].x+pts[8].x)/2,y:(pts[4].y+pts[8].y)/2}};tracks.push(e);prevHands.set(side,e);
+    if(!p||p.length<21)return;
+    // the tracker labels hands as if the image were mirrored; we feed the raw frame, so the label is swapped
+    const raw=res.multiHandedness?.[i]?.label;let side=raw==='Left'?'Right':raw==='Right'?'Left':(i?'Left':'Right');
+    if(used.has(side))side=side==='Right'?'Left':'Right';used.add(side);
+    let F=handFilters.get(side);const old=prevHands.get(side);
+    if(!F||!old||now-old.ts>450){F=Array.from({length:42},()=>new Euro());handFilters.set(side,F)}
+    const dt=old&&now-old.ts<450?Math.max((now-old.ts)/1000,.008):.033;
+    const pts=p.map((q,k)=>{const f=toFrame(q);return{x:F[2*k].f(f.x,dt),y:F[2*k+1].f(f.y,dt)}});
+    const ids=[0,5,9,13,17],x=ids.reduce((a,k)=>a+pts[k].x,0)/5,y=ids.reduce((a,k)=>a+pts[k].y,0)/5;
+    const e={id:side,x,y,tipX:pts[8].x,tipY:pts[8].y,gesture:gestureOf(p),ts:now,pts,tips:[4,8,12,16,20].map(k=>pts[k]),pinch:{x:(pts[4].x+pts[8].x)/2,y:(pts[4].y+pts[8].y)/2},score:res.multiHandedness?.[i]?.score??1};
+    tracks.push(e);prevHands.set(side,e);
   });
-  hands=tracks;lastTrackAt=now;trackerReady=true;
-  status(`${tracks.length} hand${tracks.length===1?'':'s'} tracked`,tracks.length?tracks.map(t=>t.gesture).join(' + '):(S.mode==='clip'?'Flock cruising over your clip':'Show a hand to guide the flock'));
+  for(const[side,old]of prevHands)if(!used.has(side)&&now-old.ts<240)tracks.push(old);   // bridge single dropped frames
+  hands=tracks;if(tracks.length)lastTrackAt=now;else if(now-lastTrackAt>240)lastTrackAt=now-700;trackerReady=true;
+  status(tracks.length?`${tracks.length} hand${tracks.length===1?'':'s'} · ${tracks.length*21} points`:'No hand in frame',tracks.length?tracks.map(t=>t.id+' '+t.gesture).join(' + '):(S.mode==='clip'?'Flock cruising over your clip':'Show a hand to guide the flock'));
 }
 async function track(ep){
   if(polling)return;polling=true;
   try{
     if(!detector){if(!window.Hands)throw new Error('tracker missing');
       detector=new window.Hands({locateFile:f=>'vendor/hands/'+f.split('/').pop()});
-      detector.setOptions({maxNumHands:2,modelComplexity:1,minDetectionConfidence:.55,minTrackingConfidence:.55});detector.onResults(r=>onResults(r))}
-    let prevT=-1,lastMs=-1e9;const gap=isMobile?95:66;
+      detector.setOptions({maxNumHands:2,modelComplexity:1,minDetectionConfidence:.6,minTrackingConfidence:.6});detector.onResults(r=>onResults(r))}
+    let prevT=-1,lastMs=-1e9;const gap=isMobile?30:0;
     while(S.mode!=='demo'&&ep===epoch){
       await new Promise(requestAnimationFrame);if(ep!==epoch)break;
       if(video.readyState<2||video.currentTime===prevT||performance.now()-lastMs<gap)continue;
@@ -300,9 +311,12 @@ let guideDirty=false;
 function drawGuide(now){
   const live=now-lastTrackAt<620?hands:[];if(!live.length||!S.guide||S.mode==='demo'){if(guideDirty){gctx.clearRect(0,0,guide.width,guide.height);guideDirty=false}return}
   const w=guide.width,h=guide.height,X=p=>(p.x*.5+.5)*w,Y=p=>(.5-p.y*.5)*h;gctx.clearRect(0,0,w,h);guideDirty=true;
-  for(const hd of live){if(!hd.pts)continue;gctx.lineWidth=1.5;gctx.strokeStyle='rgba(255,236,210,.55)';gctx.beginPath();
+  for(const hd of live){if(!hd.pts)continue;const col=hd.id==='Right'?'#e8a56c':'#9ad6e6';
+    gctx.lineWidth=2;gctx.strokeStyle=hd.id==='Right'?'rgba(232,165,108,.75)':'rgba(154,214,230,.75)';gctx.beginPath();
     for(const[a,b]of BONES){gctx.moveTo(X(hd.pts[a]),Y(hd.pts[a]));gctx.lineTo(X(hd.pts[b]),Y(hd.pts[b]))}gctx.stroke();
-    for(const tp of hd.tips){gctx.fillStyle='#e8a56c';gctx.beginPath();gctx.arc(X(tp),Y(tp),5,0,6.283);gctx.fill();gctx.strokeStyle='rgba(20,16,13,.7)';gctx.lineWidth=1;gctx.stroke()}}
+    hd.pts.forEach((q,k)=>{const tip=k%4===0&&k>0;gctx.fillStyle=tip?'#fff':col;gctx.beginPath();gctx.arc(X(q),Y(q),tip?5.5:3.6,0,6.283);gctx.fill();gctx.strokeStyle='rgba(15,12,10,.8)';gctx.lineWidth=1;gctx.stroke()});
+    gctx.font='800 13px Inter,sans-serif';gctx.textAlign='center';gctx.fillStyle='rgba(15,12,10,.75)';const wx=X(hd.pts[0]),wy=Y(hd.pts[0])+24;gctx.beginPath();gctx.roundRect(wx-34,wy-11,68,22,11);gctx.fill();
+    gctx.fillStyle=col;gctx.textBaseline='middle';gctx.fillText((hd.id==='Right'?'RIGHT':'LEFT')+' 21',wx,wy+1)}
 }
 /* ---------- sources ---------- */
 function endMode(){

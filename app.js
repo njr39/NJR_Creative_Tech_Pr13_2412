@@ -312,14 +312,15 @@ function onResults(res){
     const raw=res.multiHandedness?.[i]?.label;let side=raw==='Left'?'Right':raw==='Right'?'Left':(i?'Left':'Right');
     if(used.has(side))side=side==='Right'?'Left':'Right';used.add(side);
     let F=handFilters.get(side);const old=prevHands.get(side);
-    if(!F||!old||now-old.ts>450){F=Array.from({length:42},()=>new Euro());handFilters.set(side,F)}
+    if(!F||!old||now-old.ts>450){F=Array.from({length:63},()=>new Euro());handFilters.set(side,F)}
     const dt=old&&now-old.ts<450?Math.max((now-old.ts)/1000,.008):.033;
-    const pts=p.map((q,k)=>{const f=toFrame(q);return{x:F[2*k].f(f.x,dt),y:F[2*k+1].f(f.y,dt)}});
+    const pts=p.map((q,k)=>{const f=toFrame(q);const x=F[2*k].f(f.x,dt),y=F[2*k+1].f(f.y,dt),z=F[42+k].f(-(q.z||0)*2,dt);return{x,y,z,vx:clamp(F[2*k].dx,-8,8),vy:clamp(F[2*k+1].dx,-8,8)}});
     const ids=[0,5,9,13,17],x=ids.reduce((a,k)=>a+pts[k].x,0)/5,y=ids.reduce((a,k)=>a+pts[k].y,0)/5;
     const e={id:side,x,y,tipX:pts[8].x,tipY:pts[8].y,gesture:gestureOf(p),ts:now,pts,tips:[4,8,12,16,20].map(k=>pts[k]),pinch:{x:(pts[4].x+pts[8].x)/2,y:(pts[4].y+pts[8].y)/2},score:res.multiHandedness?.[i]?.score??1};
     tracks.push(e);prevHands.set(side,e);
   });
   for(const[side,old]of prevHands)if(!used.has(side)&&now-old.ts<240)tracks.push(old);   // bridge single dropped frames
+  window.__res=(window.__res||0)+1;
   hands=tracks;if(tracks.length)lastTrackAt=now;else if(now-lastTrackAt>240)lastTrackAt=now-700;trackerReady=true;
   status(tracks.length?`${tracks.length} hand${tracks.length===1?'':'s'} · ${tracks.length*21} points`:'No hand in frame',tracks.length?tracks.map(t=>t.id+' '+t.gesture).join(' + '):(S.mode==='clip'?'Flock cruising over your clip':'Show a hand to guide the flock'));
 }
@@ -341,14 +342,17 @@ async function track(ep){
 
 const BONES=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
 let guideDirty=false,maskDirty=false,maskStamp=0;
+// tracker results describe a frame that is already old: push every point forward along its own velocity
+function predicted(hd,now){if(hd._pt===now)return hd._pp;const lead=Math.min(.12,(now-hd.ts)/1000+.045);
+  hd._pp=hd.pts.map(q=>({x:q.x+q.vx*lead,y:q.y+q.vy*lead,z:q.z}));hd._pt=now;return hd._pp}
 function drawMask(now){
   const live=now-lastTrackAt<620?hands:[];
   if(!live.length||S.mode==='demo'){if(maskDirty){mk.clearRect(0,0,maskCanvas.width,maskCanvas.height);mk.fillStyle='#000';mk.fillRect(0,0,maskCanvas.width,maskCanvas.height);maskTex.needsUpdate=true;maskDirty=false}return}
-  if(maskStamp===lastTrackAt)return;maskStamp=lastTrackAt;maskDirty=true;
+  maskDirty=true;
   const w=maskCanvas.width,h=maskCanvas.height,X=q=>(q.x*.5+.5)*w,Y=q=>(.5-q.y*.5)*h;
   mk.filter='none';mk.fillStyle='#000';mk.fillRect(0,0,w,h);try{mk.filter='blur(1.5px)'}catch(e){}
   mk.fillStyle=mk.strokeStyle='#fff';mk.lineCap=mk.lineJoin='round';
-  for(const hd of live){const P=hd.pts;if(!P)continue;const d=Math.max(2,Math.hypot(X(P[5])-X(P[9]),Y(P[5])-Y(P[9])));
+  for(const hd of live){if(!hd.pts)continue;const P=predicted(hd,now);const d=Math.max(2,Math.hypot(X(P[5])-X(P[9]),Y(P[5])-Y(P[9])));
     mk.beginPath();[0,1,2,5,9,13,17].forEach((k,n)=>n?mk.lineTo(X(P[k]),Y(P[k])):mk.moveTo(X(P[k]),Y(P[k])));mk.closePath();mk.fill();mk.lineWidth=d*.95;mk.stroke();
     for(const[ch,wd]of[[[1,2,3,4],1.15],[[5,6,7,8],1.02],[[9,10,11,12],1.02],[[13,14,15,16],.98],[[17,18,19,20],.86]]){mk.lineWidth=d*wd;mk.beginPath();ch.forEach((k,n)=>n?mk.lineTo(X(P[k]),Y(P[k])):mk.moveTo(X(P[k]),Y(P[k])));mk.stroke()}
     // forearm: continues from the wrist, away from the knuckles
@@ -599,61 +603,54 @@ const swMat=new THREE.ShaderMaterial({side:THREE.DoubleSide,
     float lit=clamp(dot(n,normalize(vec3(-.35,.75,.55))),0.,1.);vec3 c=mix(uDark,uLight,.28+.72*lit);
     c=mix(c,uDark,pow(1.-n.z,2.)*.55);c*=.86+.28*vShade;gl_FragColor=vec4(c,1.);}`});
 const swarmMesh=new THREE.InstancedMesh(swGeo,swMat,SW_MAX);swarmMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);swarmMesh.frustumCulled=false;swarmMesh.count=0;swarmMesh.visible=false;scene.add(swarmMesh);
-const swLeads=Array.from({length:4},(_,k)=>({P:new THREE.Vector3(),hist:new Float32Array(SW_HN*3),head:0,init:false,th:k*1.7,u:k*1.3,C:new THREE.Vector3(),s:1}));
-const swP=Array.from({length:SW_MAX},(_,i)=>{const r=()=>rnd()*2-1;let o;do{o=[r(),r(),r()]}while(o[0]*o[0]+o[1]*o[1]+o[2]*o[2]>1);
-  return{d:4+Math.pow(rnd(),1.25)*(SW_HN-12),o,wob:rnd()*6.28,wf:.6+rnd()*1.4,scale:.14+rnd()*.11,phase:rnd()*6.28,rate:10+rnd()*6,finger:rnd()<.42,
-    pos:new THREE.Vector3(),f:new THREE.Vector3(0,0,1),init:false,shade:rnd(),roll:(rnd()-.5)*.6}});
-let swAcc=0,swClock=0;const swT=new THREE.Vector3(),swA=new THREE.Vector3(),swB=new THREE.Vector3(),swN=new THREE.Vector3(),swR=new THREE.Vector3(),swU=new THREE.Vector3(),UP=new THREE.Vector3(0,1,0);
-const TIPS=[4,8,12,16,20,16,12,8];
-function histAt(L,d,out){const d0=Math.floor(d),f=d-d0,i0=(L.head-d0+SW_HN*4)%SW_HN,i1=(i0-1+SW_HN)%SW_HN,h=L.hist;
-  return out.set(h[i0*3]+(h[i1*3]-h[i0*3])*f,h[i0*3+1]+(h[i1*3+1]-h[i0*3+1])*f,h[i0*3+2]+(h[i1*3+2]-h[i0*3+2])*f)}
+const ANCH=[4,8,12,16,20,4,8,12,16,20,4,8,12,16,20,3,7,11,15,19,2,6,10,14,18,0,5,9,13,17,-1,-1,-1];
+const swP=[];
+for(let g=0;g<SW_MAX/10;g++){                     // groups of 10 share an anchor and an orbit, so they fly as streams
+  const anchor=ANCH[Math.floor(rnd()*ANCH.length)],nz=rnd()*2-1,na=rnd()*6.283,n=new THREE.Vector3(Math.sqrt(1-nz*nz)*Math.cos(na),Math.sqrt(1-nz*nz)*Math.sin(na),nz*.6).normalize();
+  const e1=new THREE.Vector3().crossVectors(n,Math.abs(n.y)<.9?new THREE.Vector3(0,1,0):new THREE.Vector3(1,0,0)).normalize(),e2=new THREE.Vector3().crossVectors(n,e1);
+  const r=anchor<0?.55+rnd()*.7:anchor%4===0&&anchor>0?.14+Math.pow(rnd(),1.4)*.55:.2+rnd()*.5,ph=rnd()*6.283,spd=2.6+rnd()*1.6;
+  for(let j=0;j<10;j++)swP.push({anchor,e1,e2,r:r*(.85+rnd()*.3),th:ph-j*(.16+rnd()*.06),spd:spd*(.92+rnd()*.16),wob:rnd()*6.283,
+    x:new THREE.Vector3((rnd()-.5)*8,(rnd()-.5)*8,(rnd()-.5)*3),v:new THREE.Vector3(),f:new THREE.Vector3(0,0,1),bank:0,
+    scale:.2+rnd()*.13,phase:rnd()*6.28,rate:13+rnd()*7,shade:rnd(),thrust:.5,anchorZ:0})}
+let swClock=0,wasRel=false;const swT=new THREE.Vector3(),swTV=new THREE.Vector3(),swD=new THREE.Vector3(),swAcc=new THREE.Vector3(),swR=new THREE.Vector3(),swU=new THREE.Vector3(),UP=new THREE.Vector3(0,1,0);
+const GEST={open:{rk:1.35,ok:1},orbit:{rk:1,ok:1},point:{rk:1.05,ok:1.2},pinch:{rk:.45,ok:1.5},fist:{rk:.5,ok:1.4},idle:{rk:1,ok:.8}};
 function swarmUpdate(now,dt){
-  swClock+=dt;const live=now-lastTrackAt<620?hands:[],asp=camera.aspect,toW=q=>[q.x*H0*asp,q.y*H0];
-  const slots=[null,null];for(const hd of live){const k=hd.id==='Left'?1:0;if(!slots[k])slots[k]=hd;else slots[1-k]=slots[1-k]||hd}
-  const anyLive=slots[0]||slots[1];const rel=now<releaseUntil;
-  // lead targets, stepped at a fixed 60 Hz so the ribbons keep their shape at any frame rate
-  swAcc=Math.min(swAcc+dt,.25);
-  while(swAcc>=SW_H){swAcc-=SW_H;
-    for(let k=0;k<4;k++){const L=swLeads[k],slot=k>>1,fing=k&1,hd=slots[slot]||anyLive;
-      let C,sz,g='idle';
-      if(hd){const P=hd.pts.map(toW);g=rel?'open':hd.gesture;sz=clamp(Math.hypot(P[9][0]-P[0][0],P[9][1]-P[0][1]),.35,2.6);
-        if(fing&&g!=='fist'&&g!=='pinch'){
-          L.u+=SW_H*(g==='point'?0:1.5);const seq=g==='point'?[8,8]:TIPS,n=seq.length,a=Math.floor(L.u)%n,b=(a+1)%n,f=L.u-Math.floor(L.u),e=f*f*(3-2*f);
-          const pa=P[seq[a]],pb=P[seq[b]];C=[pa[0]+(pb[0]-pa[0])*e,pa[1]+(pb[1]-pa[1])*e];
-          const rr=sz*(g==='point'?.55:.3);L.th+=SW_H*(g==='point'?7:5);
-          swT.set(C[0]+Math.cos(L.th)*rr,C[1]+Math.sin(L.th)*rr*.8+(g==='point'?sz*.35:0),Math.sin(L.th)*rr*1.1);
-        }else{
-          C=g==='pinch'?[(P[4][0]+P[8][0])/2,(P[4][1]+P[8][1])/2]:g==='point'?[P[8][0],P[8][1]+sz*.25]:[[0,5,9,13,17].reduce((a,j)=>a+P[j][0],0)/5,[0,5,9,13,17].reduce((a,j)=>a+P[j][1],0)/5];
-          const Rk=({open:1.9,orbit:1.6,point:.85,pinch:.55,fist:1.05})[g]??1.6,om=({point:4.2,pinch:5,fist:4.4})[g]??2.6;
-          L.th+=SW_H*om*(slot?-1:1);const R=sz*Rk*(1+.18*Math.sin(swClock*.7+k)),th=L.th;
-          swT.set(C[0]+R*Math.cos(th),C[1]+R*(.5*Math.sin(th)+.28*Math.sin(2.1*th+1)),R*.95*Math.sin(th));
-        }
-        L.s+=(sz-L.s)*.08;
-      }else{
-        const cx=now-pointer.last<3800?pointer.x*H0*asp:Math.sin(swClock*.21)*H0*asp*.35,cy=now-pointer.last<3800?pointer.y*H0:Math.sin(swClock*.33)*H0*.3-.4;
-        L.th+=SW_H*(1.4+.25*k)*(k&1?-1:1);const R=H0*(.32+.1*k)*(rel?1.8:1);
-        swT.set(cx+R*Math.cos(L.th),cy+R*.55*Math.sin(L.th*1.3+k),R*.7*Math.sin(L.th));L.s+=(1.3-L.s)*.03;
-      }
-      if(!L.init){L.P.copy(swT);for(let i=0;i<SW_HN;i++)L.hist.set([swT.x,swT.y,swT.z],i*3);L.init=true}
-      L.P.lerp(swT,1-Math.exp(-SW_H*(hd?14:6)));L.head=(L.head+1)%SW_HN;L.hist[L.head*3]=L.P.x;L.hist[L.head*3+1]=L.P.y;L.hist[L.head*3+2]=L.P.z;
-    }
-  }
-  const count=Math.min(S.swarmCount,SW_MAX),arr=swarmMesh.instanceMatrix.array,an=swAnim.array,ke=1-Math.exp(-dt*13),kf=1-Math.exp(-dt*9);
+  swClock+=dt;const live=now-lastTrackAt<620?hands:[],asp=camera.aspect,WX=H0*asp,WY=H0;
+  const slots=[null,null];for(const hd of live){const k=hd.id==='Left'?1:0;if(!slots[k])slots[k]=hd;else if(!slots[1-k])slots[1-k]=hd}
+  const anyLive=slots[0]||slots[1],rel=now<releaseUntil,burst=rel&&!wasRel;wasRel=rel;
+  // per-hand frame: predicted landmarks in world units, hand size, palm centre, velocity
+  const H=[0,1].map(k=>{const hd=slots[k]||anyLive;if(!hd)return null;const P=predicted(hd,now).map(q=>({x:q.x*WX,y:q.y*WY,z:q.z*WX,vx:0,vy:0}));
+    hd.pts.forEach((q,i)=>{P[i].vx=q.vx*WX;P[i].vy=q.vy*WY});
+    const s=clamp(Math.hypot(P[9].x-P[0].x,P[9].y-P[0].y),.3,3),pc={x:0,y:0,z:0,vx:0,vy:0};for(const j of[0,5,9,13,17]){pc.x+=P[j].x/5;pc.y+=P[j].y/5;pc.z+=P[j].z/5;pc.vx+=P[j].vx/5;pc.vy+=P[j].vy/5}
+    const g=rel?'open':hd.gesture;return{P,s,pc,g,pinch:{x:(P[4].x+P[8].x)/2,y:(P[4].y+P[8].y)/2,z:(P[4].z+P[8].z)/2,vx:(P[4].vx+P[8].vx)/2,vy:(P[4].vy+P[8].vy)/2}}});
+  const idle=!anyLive,ic={x:(now-pointer.last<3800?pointer.x:Math.sin(swClock*.23)*.35)*WX,y:(now-pointer.last<3800?pointer.y:Math.sin(swClock*.31)*.28-.1)*WY,z:0,vx:0,vy:0};
+  const count=Math.min(S.swarmCount,SW_MAX),arr=swarmMesh.instanceMatrix.array,an=swAnim.array,h=Math.min(dt,1/30);
   for(let i=0;i<count;i++){const p=swP[i];
-    let slot=i&1;if(anyLive&&!slots[slot])slot=1-slot;const L=swLeads[slot*2+(p.finger?1:0)];
-    histAt(L,p.d,swA);histAt(L,Math.max(0,p.d-2.5),swB);
-    const sp=L.s*(.07+.48*p.d/SW_HN)*(rel?2.4:1),wb=swClock*p.wf+p.wob;
-    swT.set(swA.x+(p.o[0]+.35*Math.sin(wb))*sp,swA.y+(p.o[1]+.35*Math.cos(wb*1.3))*sp*.8,swA.z+(p.o[2]+.3*Math.sin(wb*.7))*sp);
-    if(!p.init){p.pos.copy(swT);p.init=true}
-    swN.copy(p.pos);p.pos.lerp(swT,ke);swN.subVectors(p.pos,swN);
-    if(swN.lengthSq()<1e-7)swN.subVectors(swB,swA);if(swN.lengthSq()>1e-9){swN.normalize();p.f.lerp(swN,kf).normalize()}
+    const hh=idle?null:(H[(Math.floor(i/10))&1]||H[0]||H[1]),g=hh?hh.g:'idle',G=GEST[g]||GEST.orbit,s=hh?hh.s:1.3;
+    let A;if(!hh)A=ic;else if(g==='pinch')A=hh.pinch;else if(g==='fist'||p.anchor<0)A=hh.pc;else if(g==='point')A=hh.P[[5,6,7,8,8,8][(p.anchor+5)%6]||8];else A=hh.P[p.anchor];
+    // personal orbit around the anchor: constant linear speed, so tight loops spin faster
+    const R=p.r*s*G.rk*(idle?2.4:1)*(1+.12*Math.sin(swClock*1.3+p.wob)),om=p.spd*s*G.ok/Math.max(R,.08)*(idle?.55:1);p.th+=om*h;
+    const c=Math.cos(p.th),sn=Math.sin(p.th);
+    swT.set(A.x+R*(c*p.e1.x+sn*p.e2.x),A.y+R*(c*p.e1.y+sn*p.e2.y),(A.z||0)+R*(c*p.e1.z+sn*p.e2.z));
+    swTV.set(A.vx+R*om*(-sn*p.e1.x+c*p.e2.x),A.vy+R*om*(-sn*p.e1.y+c*p.e2.y),R*om*(-sn*p.e1.z+c*p.e2.z));
+    // steer: feed-forward on the orbit velocity plus a spring toward the orbit point, with speed and force limits
+    swD.subVectors(swT,p.x).multiplyScalar(7).add(swTV);const vmax=s*(idle?5:9);if(swD.length()>vmax)swD.setLength(vmax);
+    swAcc.subVectors(swD,p.v).multiplyScalar(9);const amax=s*(idle?40:85);if(swAcc.length()>amax)swAcc.setLength(amax);
+    swAcc.x+=Math.sin(swClock*2.1+p.wob)*s*1.6;swAcc.y+=Math.cos(swClock*1.7+p.wob*1.3)*s*1.6;
+    if(burst){swD.subVectors(p.x,A).setZ(0);swD.normalize().multiplyScalar(s*(6+rnd()*5));p.v.add(swD)}
+    p.v.addScaledVector(swAcc,h);p.x.addScaledVector(p.v,h);
+    // orientation follows velocity; bank into the turn from sideways acceleration
+    const sp=p.v.length();if(sp>.05){swD.copy(p.v).multiplyScalar(1/sp);p.f.lerp(swD,1-Math.exp(-dt*14)).normalize()}
     swR.crossVectors(UP,p.f);if(swR.lengthSq()<1e-6)swR.set(1,0,0);swR.normalize();swU.crossVectors(p.f,swR);
-    const cr=Math.cos(p.roll),sr=Math.sin(p.roll),rx=swR.x*cr+swU.x*sr,ry=swR.y*cr+swU.y*sr,rz=swR.z*cr+swU.z*sr,ux=swU.x*cr-swR.x*sr,uy=swU.y*cr-swR.y*sr,uz=swU.z*cr-swR.z*sr;
-    const sc=p.scale*(L.s>0?clamp(.55+.35*L.s,.55,1.35):1),o=i*16;
+    const bankT=clamp(-swAcc.dot(swR)/(s*14),-1.2,1.2);p.bank+=(bankT-p.bank)*(1-Math.exp(-dt*8));
+    const cr=Math.cos(p.bank),sr=Math.sin(p.bank),rx=swR.x*cr+swU.x*sr,ry=swR.y*cr+swU.y*sr,rz=swR.z*cr+swU.z*sr,ux=swU.x*cr-swR.x*sr,uy=swU.y*cr-swR.y*sr,uz=swU.z*cr-swR.z*sr;
+    const sc=p.scale*clamp(.6+.32*s,.6,1.4)*clamp((camera.position.z)/(camera.position.z-p.x.z),.75,1.4),o=i*16;
     arr[o]=rx*sc;arr[o+1]=ry*sc;arr[o+2]=rz*sc;arr[o+3]=0;arr[o+4]=ux*sc;arr[o+5]=uy*sc;arr[o+6]=uz*sc;arr[o+7]=0;
-    arr[o+8]=p.f.x*sc;arr[o+9]=p.f.y*sc;arr[o+10]=p.f.z*sc;arr[o+11]=0;arr[o+12]=p.pos.x;arr[o+13]=p.pos.y;arr[o+14]=p.pos.z;arr[o+15]=1;
-    p.phase+=dt*p.rate*(.7+.5*Math.max(0,p.f.y+.3));
-    an[i*4]=p.phase;an[i*4+1]=.55+.35*clamp(p.f.y+.2,0,1);an[i*4+2]=anyLive&&p.pos.z<-.04?1:0;an[i*4+3]=p.shade;
+    arr[o+8]=p.f.x*sc;arr[o+9]=p.f.y*sc;arr[o+10]=p.f.z*sc;arr[o+11]=0;arr[o+12]=p.x.x;arr[o+13]=p.x.y;arr[o+14]=p.x.z;arr[o+15]=1;
+    // flap hard when accelerating or climbing, glide when coasting
+    const thr=clamp(.25+swAcc.dot(p.f)/(s*30)+Math.max(0,p.f.y)*.6,0,1);p.thrust+=(thr-p.thrust)*(1-Math.exp(-dt*6));
+    p.phase+=dt*p.rate*(.55+.7*p.thrust);
+    an[i*4]=p.phase;an[i*4+1]=.2+.7*p.thrust;an[i*4+2]=hh&&p.x.z<(A.z||0)-.02?1:0;an[i*4+3]=p.shade;
   }
   swarmMesh.count=count;swarmMesh.instanceMatrix.needsUpdate=true;swAnim.needsUpdate=true;
 }

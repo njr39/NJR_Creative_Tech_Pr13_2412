@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0c0b0a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Hand Swarm · Pteranodon</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
+</head>
+<body>
+<main id="stage">
+  <video id="src" playsinline muted preload="metadata"></video>
+  <canvas id="view" aria-label="Interactive 3D Pteranodon flock"></canvas>
+
+  <header class="chrome" id="top">
+    <div class="mark"><span class="kicker">Hand Swarm</span><b>Pteranodon</b></div>
+    <div class="tele"><span id="recTime" class="rec-time" hidden>00:00</span><span id="state" class="kicker">Loading</span><span id="detail" class="detail">Preparing the flock</span></div>
+    <button id="fsBtn" class="icon" aria-label="Full screen" title="Full screen (F)">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+    </button>
+  </header>
+
+  <div id="toast" role="status"></div>
+
+  <section class="sheet chrome" id="sheet" hidden>
+    <div class="panel" data-panel="source">
+      <h2>Source</h2>
+      <div class="row3">
+        <button class="btn" id="camBtn">Camera</button>
+        <label class="btn file">Load video<input id="clipInput" type="file" accept="video/*"></label>
+        <button class="btn" id="demoBtn">Pointer</button>
+      </div>
+      <p class="hint">Camera tracks your hands. Open palm releases, pinch gathers, point leads, fist tightens.</p>
+      <label class="line"><span>Mirror camera</span><input type="checkbox" id="mirror" checked></label>
+    </div>
+
+    <div class="panel" data-panel="flock">
+      <h2>Flock</h2>
+      <div class="seg" id="behavior">
+        <button data-v="auto" class="on">Auto</button><button data-v="orbit">Orbit</button><button data-v="follow">Follow</button><button data-v="release">Release</button><button data-v="gather">Gather</button>
+      </div>
+      <label class="slider"><span>Count <output id="countOut">14</output></span><input id="count" type="range" min="1" max="320" value="14"></label>
+      <label class="slider"><span>Wing translucency</span><input id="trans" type="range" min="0" max="100" value="60"></label>
+    </div>
+
+    <div class="panel" data-panel="lens">
+      <h2>Lens and look</h2>
+      <div class="seg" id="lens">
+        <button data-v="24">24mm</button><button data-v="35" class="on">35mm</button><button data-v="50">50mm</button><button data-v="85">85mm</button><button data-v="ana">Anamorphic</button>
+      </div>
+      <div class="seg" id="look">
+        <button data-v="copper" class="on">Copper dusk</button><button data-v="teal">Teal amber</button><button data-v="bleach">Bleach</button><button data-v="clean">Clean</button>
+      </div>
+      <label class="slider"><span>Bloom</span><input id="bloom" type="range" min="0" max="100" value="55"></label>
+      <label class="slider"><span>Flares</span><input id="flare" type="range" min="0" max="100" value="55"></label>
+      <label class="slider"><span>Depth of field</span><input id="dof" type="range" min="0" max="100" value="60"></label>
+      <label class="slider"><span>Grain</span><input id="grain" type="range" min="0" max="100" value="28"></label>
+      <label class="line"><span>Quality</span>
+        <select id="tier"><option value="auto">Auto</option><option value="high">High</option><option value="mid">Medium</option><option value="low">Light</option></select></label>
+    </div>
+
+    <div class="panel" data-panel="captions">
+      <h2>Captions</h2>
+      <label class="line"><span>Show captions</span><input type="checkbox" id="capOn"></label>
+      <div class="seg" id="capSrc"><button data-v="text" class="on">Typed or SRT</button><button data-v="mic">Live mic</button></div>
+      <div class="seg" id="capLang"><button data-v="ar-EG" class="on">عربي</button><button data-v="en-US">English</button></div>
+      <textarea id="capText" rows="3" dir="auto" placeholder="One caption per line, or paste SRT"></textarea>
+      <div class="row3">
+        <label class="btn file">Load .srt<input id="srtInput" type="file" accept=".srt,.vtt,text/plain"></label>
+        <button class="btn" id="capPlay">Restart</button>
+        <button class="btn" id="capNext">Next line</button>
+      </div>
+      <div class="seg" id="capStyle"><button data-v="clean" class="on">Clean</button><button data-v="box">Box</button><button data-v="karaoke">Karaoke</button></div>
+      <label class="line"><span>Arabic font</span>
+        <select id="fontAr"><option>IBM Plex Sans Arabic</option><option>Alexandria</option><option>Tajawal</option></select></label>
+      <label class="line"><span>English font</span>
+        <select id="fontEn"><option>Inter</option><option>Montserrat</option><option>Anton</option></select></label>
+      <label class="slider"><span>Size</span><input id="capSize" type="range" min="60" max="160" value="100"></label>
+      <label class="slider"><span>Height</span><input id="capY" type="range" min="15" max="90" value="74"></label>
+    </div>
+
+    <div class="panel" data-panel="record">
+      <h2>Record and export</h2>
+      <div class="seg" id="aspect">
+        <button data-v="fill" class="on">Screen</button><button data-v="9:16">9:16</button><button data-v="16:9">16:9</button><button data-v="1:1">1:1</button><button data-v="clip">Clip</button>
+      </div>
+      <div class="seg" id="size"><button data-v="720">720p</button><button data-v="1080" class="on">1080p</button><button data-v="2160">4K</button></div>
+      <label class="line"><span>Record microphone</span><input type="checkbox" id="micRec"></label>
+      <p class="hint">The red button records exactly what is on screen, captions included. The file downloads when you stop.</p>
+      <div id="downloads"></div>
+    </div>
+  </section>
+
+  <nav class="dock chrome" id="dock">
+    <div class="tabs">
+      <button data-tab="source">Source</button>
+      <button data-tab="flock">Flock</button>
+      <button data-tab="lens">Lens</button>
+      <button data-tab="captions">Captions</button>
+      <button data-tab="record">Export</button>
+    </div>
+    <button id="recBtn" class="rec" aria-label="Record" title="Record (R)"><i></i></button>
+  </nav>
+
+  <div id="boot"><div class="boot-card"><span class="kicker">Hand Swarm</span><b>Pteranodon</b><div class="bar"><i id="bootBar"></i></div><span class="detail" id="bootMsg">Loading model</span></div></div>
+</main>
+<script src="vendor/hands.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

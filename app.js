@@ -33,8 +33,9 @@ const LOOKS={
   clean:{sat:1,con:1.02,tone:0,sh:[.5,.5,.5],hi:[.5,.5,.5],exp:1}
 };
 const S={mode:'demo',tierName:q.get('tier')||'auto',tier:null,lens:'35',look:'copper',bloom:.55,flare:.55,dof:.6,grain:.28,trans:.6,
-  count:14,behavior:'auto',aspect:'fill',size:1080,mirror:true,micRec:true,rear:false,guide:false};
+  count:14,behavior:'auto',aspect:'fill',size:1080,mirror:true,micRec:true,rear:false,guide:false,style:q.get('style')||'swarm',swarmCount:0,swColor:'blue'};
 S.tier=TIERS[S.tierName]||(isMobile?TIERS.low:TIERS.high);
+S.swarmCount=+(q.get('swarm')||0)||(S.tier===TIERS.high?650:S.tier===TIERS.mid?520:380);
 if(q.get('size'))S.size=+q.get('size');else if(isMobile)S.size=720;
 
 const stateEl=$('state'),detailEl=$('detail');
@@ -187,6 +188,10 @@ function applyLook(){
   const u=lensPass.uniforms;u.uAspect.value=W/H;u.uDist.value=L.dist;u.uCA.value=L.ca;u.uVig.value=L.vig;u.uStreak.value=L.streak*S.flare*1.6;
   const f=finalPass.uniforms;f.uRes.value.set(W,H);f.uGrain.value=S.grain;f.uSat.value=K.sat;f.uCon.value=K.con;f.uTone.value=K.tone;f.uSh.value.fromArray(K.sh);f.uHi.value.fromArray(K.hi);
   renderer.toneMappingExposure=K.exp;shared.uTrans.value=S.trans*1.4;
+  if(S.style==='swarm'){renderer.toneMapping=THREE.NoToneMapping;bloomPass.enabled=false;if(dofPass)dofPass.enabled=false;
+    u.uDist.value=0;u.uCA.value=0;u.uStreak.value=0;u.uVig.value=.12;f.uGrain.value=S.grain*.25;f.uSat.value=1.03;f.uCon.value=1.03;f.uTone.value=0;
+    const C=swColors[S.swColor]||swColors.blue;swMat.uniforms.uDark.value.set(...C[0]);swMat.uniforms.uLight.value.set(...C[1]);}
+  else{renderer.toneMapping=THREE.ACESFilmicToneMapping;bloomPass.enabled=true}
 }
 
 /* ---------- frame sizing ---------- */
@@ -534,7 +539,8 @@ seg('capSrc',v=>{caps.src=v;caps.mic(v==='mic'&&caps.on);caps.dirty=true});
 seg('capLang',v=>{caps.lang=v;if(caps.src==='mic'&&caps.on)caps.mic(true)});
 seg('capStyle',v=>{caps.style=v;caps.dirty=true});
 $('count').max=S.tier.maxFlock;
-$('count').oninput=e=>{S.count=+e.target.value;$('countOut').textContent=S.count};
+$('count').oninput=e=>{const v=+e.target.value;if(S.style==='swarm')S.swarmCount=v;else S.count=v;$('countOut').textContent=v};
+seg('style',v=>setStyle(v));seg('swColor',v=>{S.swColor=v;applyLook()});
 $('trans').oninput=()=>{S.trans=pct('trans');applyLook()};
 for(const k of['bloom','flare','dof','grain'])$(k).oninput=()=>{S[k]=pct(k);applyLook()};
 $('tier').value=S.tierName;$('tier').onchange=e=>setTier(e.target.value);
@@ -566,12 +572,103 @@ window.addEventListener('keydown',e=>{
 });
 document.fonts&&document.fonts.addEventListener&&document.fonts.addEventListener('loadingdone',()=>caps.dirty=true);
 
+
+/* ---------- swarm: hundreds of small flyers streaming in ribbons around the hands ---------- */
+function miniFlyerGeometry(){
+  const P=[],A=[];const tri=(a,b,c,wa,wb,wc)=>{P.push(...a,...b,...c);A.push(...wa,...wb,...wc)};const B=[0,0];
+  const N=[0,0,.62],L=[-.07,0,.18],R=[.07,0,.18],T=[0,0,-.34],U=[0,.05,.12],D=[0,-.04,.12],CT=[0,.035,-.02],HD=[0,.03,.30];
+  tri(N,L,U,B,B,B);tri(N,U,R,B,B,B);tri(L,T,U,B,B,B);tri(U,T,R,B,B,B);tri(N,D,L,B,B,B);tri(N,R,D,B,B,B);tri(L,D,T,B,B,B);tri(D,R,T,B,B,B);tri(HD,U,CT,B,B,B);
+  for(const sg of[1,-1]){const v=(x,y,z)=>[x*sg,y,z],w=x=>[Math.max(0,(x-.06)/.56),sg];
+    const S1=v(.06,0,.24),S2=v(.06,0,.02),E=v(.30,.02,.20),W=v(.62,0,-.10),M=v(.28,0,-.04);
+    tri(S1,E,S2,w(.06),w(.30),w(.06));tri(S2,E,M,w(.06),w(.30),w(.28));tri(E,W,M,w(.30),w(.62),w(.28))}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(P,3));g.setAttribute('aWing',new THREE.Float32BufferAttribute(A,2));return g;
+}
+const SW_MAX=1500,SW_HN=240,SW_H=1/60;
+const swAnim=new THREE.InstancedBufferAttribute(new Float32Array(SW_MAX*4),4);swAnim.setUsage(THREE.DynamicDrawUsage);
+const swGeo=miniFlyerGeometry();swGeo.setAttribute('aAnim',swAnim);
+const swColors={blue:[[.012,.11,.58],[.16,.47,.93]],bone:[[.16,.09,.05],[.92,.78,.6]],ink:[[.005,.005,.008],[.05,.05,.06]],gold:[[.25,.09,.01],[1.,.62,.18]]};
+const swMat=new THREE.ShaderMaterial({side:THREE.DoubleSide,
+  uniforms:{tMask:shared.tMask,uInvRes:shared.uInvRes,uDark:{value:new THREE.Vector3(...swColors.blue[0])},uLight:{value:new THREE.Vector3(...swColors.blue[1])}},
+  vertexShader:`attribute vec2 aWing;attribute vec4 aAnim;varying vec3 vView;varying float vBehind;varying float vShade;
+  void main(){vec3 p=position;float w=aWing.x,sg=aWing.y;
+    if(w>0.){float ang=aAnim.y*sin(aAnim.x-1.1*w)*(.8+.55*w);float dx=p.x-sg*.06;p.x=sg*.06+dx*cos(ang);p.y+=abs(dx)*sin(ang);}
+    vec4 mv=viewMatrix*modelMatrix*instanceMatrix*vec4(p,1.);vView=mv.xyz;vBehind=aAnim.z;vShade=aAnim.w;gl_Position=projectionMatrix*mv;}`,
+  fragmentShader:`precision highp float;varying vec3 vView;varying float vBehind;varying float vShade;uniform sampler2D tMask;uniform vec2 uInvRes;uniform vec3 uDark,uLight;
+  void main(){if(vBehind>.5&&texture2D(tMask,gl_FragCoord.xy*uInvRes).r>.42)discard;
+    vec3 n=normalize(cross(dFdx(vView),dFdy(vView)));if(n.z<0.)n=-n;
+    float lit=clamp(dot(n,normalize(vec3(-.35,.75,.55))),0.,1.);vec3 c=mix(uDark,uLight,.28+.72*lit);
+    c=mix(c,uDark,pow(1.-n.z,2.)*.55);c*=.86+.28*vShade;gl_FragColor=vec4(c,1.);}`});
+const swarmMesh=new THREE.InstancedMesh(swGeo,swMat,SW_MAX);swarmMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);swarmMesh.frustumCulled=false;swarmMesh.count=0;swarmMesh.visible=false;scene.add(swarmMesh);
+const swLeads=Array.from({length:4},(_,k)=>({P:new THREE.Vector3(),hist:new Float32Array(SW_HN*3),head:0,init:false,th:k*1.7,u:k*1.3,C:new THREE.Vector3(),s:1}));
+const swP=Array.from({length:SW_MAX},(_,i)=>{const r=()=>rnd()*2-1;let o;do{o=[r(),r(),r()]}while(o[0]*o[0]+o[1]*o[1]+o[2]*o[2]>1);
+  return{d:4+Math.pow(rnd(),1.25)*(SW_HN-12),o,wob:rnd()*6.28,wf:.6+rnd()*1.4,scale:.14+rnd()*.11,phase:rnd()*6.28,rate:10+rnd()*6,finger:rnd()<.42,
+    pos:new THREE.Vector3(),f:new THREE.Vector3(0,0,1),init:false,shade:rnd(),roll:(rnd()-.5)*.6}});
+let swAcc=0,swClock=0;const swT=new THREE.Vector3(),swA=new THREE.Vector3(),swB=new THREE.Vector3(),swN=new THREE.Vector3(),swR=new THREE.Vector3(),swU=new THREE.Vector3(),UP=new THREE.Vector3(0,1,0);
+const TIPS=[4,8,12,16,20,16,12,8];
+function histAt(L,d,out){const d0=Math.floor(d),f=d-d0,i0=(L.head-d0+SW_HN*4)%SW_HN,i1=(i0-1+SW_HN)%SW_HN,h=L.hist;
+  return out.set(h[i0*3]+(h[i1*3]-h[i0*3])*f,h[i0*3+1]+(h[i1*3+1]-h[i0*3+1])*f,h[i0*3+2]+(h[i1*3+2]-h[i0*3+2])*f)}
+function swarmUpdate(now,dt){
+  swClock+=dt;const live=now-lastTrackAt<620?hands:[],asp=camera.aspect,toW=q=>[q.x*H0*asp,q.y*H0];
+  const slots=[null,null];for(const hd of live){const k=hd.id==='Left'?1:0;if(!slots[k])slots[k]=hd;else slots[1-k]=slots[1-k]||hd}
+  const anyLive=slots[0]||slots[1];const rel=now<releaseUntil;
+  // lead targets, stepped at a fixed 60 Hz so the ribbons keep their shape at any frame rate
+  swAcc=Math.min(swAcc+dt,.25);
+  while(swAcc>=SW_H){swAcc-=SW_H;
+    for(let k=0;k<4;k++){const L=swLeads[k],slot=k>>1,fing=k&1,hd=slots[slot]||anyLive;
+      let C,sz,g='idle';
+      if(hd){const P=hd.pts.map(toW);g=rel?'open':hd.gesture;sz=clamp(Math.hypot(P[9][0]-P[0][0],P[9][1]-P[0][1]),.35,2.6);
+        if(fing&&g!=='fist'&&g!=='pinch'){
+          L.u+=SW_H*(g==='point'?0:1.5);const seq=g==='point'?[8,8]:TIPS,n=seq.length,a=Math.floor(L.u)%n,b=(a+1)%n,f=L.u-Math.floor(L.u),e=f*f*(3-2*f);
+          const pa=P[seq[a]],pb=P[seq[b]];C=[pa[0]+(pb[0]-pa[0])*e,pa[1]+(pb[1]-pa[1])*e];
+          const rr=sz*(g==='point'?.55:.3);L.th+=SW_H*(g==='point'?7:5);
+          swT.set(C[0]+Math.cos(L.th)*rr,C[1]+Math.sin(L.th)*rr*.8+(g==='point'?sz*.35:0),Math.sin(L.th)*rr*1.1);
+        }else{
+          C=g==='pinch'?[(P[4][0]+P[8][0])/2,(P[4][1]+P[8][1])/2]:g==='point'?[P[8][0],P[8][1]+sz*.25]:[[0,5,9,13,17].reduce((a,j)=>a+P[j][0],0)/5,[0,5,9,13,17].reduce((a,j)=>a+P[j][1],0)/5];
+          const Rk=({open:1.9,orbit:1.6,point:.85,pinch:.55,fist:1.05})[g]??1.6,om=({point:4.2,pinch:5,fist:4.4})[g]??2.6;
+          L.th+=SW_H*om*(slot?-1:1);const R=sz*Rk*(1+.18*Math.sin(swClock*.7+k)),th=L.th;
+          swT.set(C[0]+R*Math.cos(th),C[1]+R*(.5*Math.sin(th)+.28*Math.sin(2.1*th+1)),R*.95*Math.sin(th));
+        }
+        L.s+=(sz-L.s)*.08;
+      }else{
+        const cx=now-pointer.last<3800?pointer.x*H0*asp:Math.sin(swClock*.21)*H0*asp*.35,cy=now-pointer.last<3800?pointer.y*H0:Math.sin(swClock*.33)*H0*.3-.4;
+        L.th+=SW_H*(1.4+.25*k)*(k&1?-1:1);const R=H0*(.32+.1*k)*(rel?1.8:1);
+        swT.set(cx+R*Math.cos(L.th),cy+R*.55*Math.sin(L.th*1.3+k),R*.7*Math.sin(L.th));L.s+=(1.3-L.s)*.03;
+      }
+      if(!L.init){L.P.copy(swT);for(let i=0;i<SW_HN;i++)L.hist.set([swT.x,swT.y,swT.z],i*3);L.init=true}
+      L.P.lerp(swT,1-Math.exp(-SW_H*(hd?14:6)));L.head=(L.head+1)%SW_HN;L.hist[L.head*3]=L.P.x;L.hist[L.head*3+1]=L.P.y;L.hist[L.head*3+2]=L.P.z;
+    }
+  }
+  const count=Math.min(S.swarmCount,SW_MAX),arr=swarmMesh.instanceMatrix.array,an=swAnim.array,ke=1-Math.exp(-dt*13),kf=1-Math.exp(-dt*9);
+  for(let i=0;i<count;i++){const p=swP[i];
+    let slot=i&1;if(anyLive&&!slots[slot])slot=1-slot;const L=swLeads[slot*2+(p.finger?1:0)];
+    histAt(L,p.d,swA);histAt(L,Math.max(0,p.d-2.5),swB);
+    const sp=L.s*(.07+.48*p.d/SW_HN)*(rel?2.4:1),wb=swClock*p.wf+p.wob;
+    swT.set(swA.x+(p.o[0]+.35*Math.sin(wb))*sp,swA.y+(p.o[1]+.35*Math.cos(wb*1.3))*sp*.8,swA.z+(p.o[2]+.3*Math.sin(wb*.7))*sp);
+    if(!p.init){p.pos.copy(swT);p.init=true}
+    swN.copy(p.pos);p.pos.lerp(swT,ke);swN.subVectors(p.pos,swN);
+    if(swN.lengthSq()<1e-7)swN.subVectors(swB,swA);if(swN.lengthSq()>1e-9){swN.normalize();p.f.lerp(swN,kf).normalize()}
+    swR.crossVectors(UP,p.f);if(swR.lengthSq()<1e-6)swR.set(1,0,0);swR.normalize();swU.crossVectors(p.f,swR);
+    const cr=Math.cos(p.roll),sr=Math.sin(p.roll),rx=swR.x*cr+swU.x*sr,ry=swR.y*cr+swU.y*sr,rz=swR.z*cr+swU.z*sr,ux=swU.x*cr-swR.x*sr,uy=swU.y*cr-swR.y*sr,uz=swU.z*cr-swR.z*sr;
+    const sc=p.scale*(L.s>0?clamp(.55+.35*L.s,.55,1.35):1),o=i*16;
+    arr[o]=rx*sc;arr[o+1]=ry*sc;arr[o+2]=rz*sc;arr[o+3]=0;arr[o+4]=ux*sc;arr[o+5]=uy*sc;arr[o+6]=uz*sc;arr[o+7]=0;
+    arr[o+8]=p.f.x*sc;arr[o+9]=p.f.y*sc;arr[o+10]=p.f.z*sc;arr[o+11]=0;arr[o+12]=p.pos.x;arr[o+13]=p.pos.y;arr[o+14]=p.pos.z;arr[o+15]=1;
+    p.phase+=dt*p.rate*(.7+.5*Math.max(0,p.f.y+.3));
+    an[i*4]=p.phase;an[i*4+1]=.55+.35*clamp(p.f.y+.2,0,1);an[i*4+2]=anyLive&&p.pos.z<-.04?1:0;an[i*4+3]=p.shade;
+  }
+  swarmMesh.count=count;swarmMesh.instanceMatrix.needsUpdate=true;swAnim.needsUpdate=true;
+}
+function setStyle(v){
+  S.style=v;const sw=v==='swarm';swarmMesh.visible=sw;if(hi){hi.mesh.visible=!sw;lo.mesh.visible=!sw}
+  const c=$('count');if(sw){c.max=SW_MAX;c.value=S.swarmCount;$('countOut').textContent=S.swarmCount}else{c.max=S.tier.maxFlock;c.value=S.count;$('countOut').textContent=S.count}
+  applyLook();
+}
+
 /* ---------- loop ---------- */
 let last=performance.now(),slow=0,fpsT=0,frames=0;
 function frame(now){
   requestAnimationFrame(frame);if(!hi)return;
   const dt=Math.max(0,Math.min(.08,(now-last)/1000));last=now;
-  pumpVideo(now);simulate(now,dt);matchLight(now);
+  pumpVideo(now);if(S.style==='swarm')swarmUpdate(now,dt);else simulate(now,dt);matchLight(now);
   plateU.uTime.value=clock;lensPass.uniforms.uTime.value=clock;finalPass.uniforms.uTime.value=clock;
   if(dofPass)dofPass.uniforms.uFocus.value=heroDist;
   caps.update(now);drawGuide(now);drawMask(now);
@@ -599,6 +696,7 @@ async function init(){
   if(q.get('look')&&LOOKS[q.get('look')]){S.look=q.get('look');setSeg('look',S.look);applyLook()}
   if(q.get('size'))setSeg('size',String(S.size));else if(isMobile)setSeg('size','720');
   if(q.get('aspect')){S.aspect=q.get('aspect');setSeg('aspect',S.aspect);resize()}
+  setStyle(S.style);setSeg('style',S.style);
   boot(1,'Ready');$('boot').classList.add('off');setTimeout(()=>$('boot').remove(),700);
   demo();wake();requestAnimationFrame(frame);
   if(!q.has('demo'))startCamera();

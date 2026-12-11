@@ -33,7 +33,7 @@ const LOOKS={
   clean:{sat:1,con:1.02,tone:0,sh:[.5,.5,.5],hi:[.5,.5,.5],exp:1}
 };
 const S={mode:'demo',tierName:q.get('tier')||'auto',tier:null,lens:'35',look:'copper',bloom:.55,flare:.55,dof:.6,grain:.28,trans:.6,
-  count:14,behavior:'auto',aspect:'fill',size:1080,mirror:true,micRec:false,rear:isMobile,guide:true};
+  count:14,behavior:'auto',aspect:'fill',size:1080,mirror:true,micRec:true,rear:false,guide:false};
 S.tier=TIERS[S.tierName]||(isMobile?TIERS.low:TIERS.high);
 if(q.get('size'))S.size=+q.get('size');else if(isMobile)S.size=720;
 
@@ -208,7 +208,7 @@ const animals=Array.from({length:CAP},(_,i)=>{
   const depth=i===0?2.4:i<4?-3-i*1.9:i<HERO?-9-i*1.2:-12-rnd()*40;
   const scale=i===0?1.6:i<4?1.0+rnd()*.38:.52+rnd()*.9;
   return{depth,scale,phase:rnd()*6.28,rate:(2.3+rnd()*.9)/Math.sqrt(scale),orbit:i===0?2.2:i===1?.37:i===2?3.75:i===3?1.3:i*2.39996,
-    rateOrbit:.095+rnd()*.11,radius:.29+rnd()*.58,x:0,y:0,yaw:-.72,bank:0,init:false,tone:rnd()}});
+    rateOrbit:.095+rnd()*.11,radius:.29+rnd()*.58,x:0,y:0,yaw:-.72,bank:0,init:false,tone:rnd(),zNear:-5-rnd()*17,dir:rnd()<.5?-1:1,tilt:.35+rnd()*.55,zr:.6+rnd()*1.2}});
 const ORDER=[8,4,12,16,20,6,10,14,18,2,5,9,13,17,0,7,11,15,19,3,1];
 const xf=new THREE.Object3D();xf.rotation.order='YXZ';
 function batch(geo,mat,cap){
@@ -216,35 +216,50 @@ function batch(geo,mat,cap){
   const mesh=new THREE.InstancedMesh(g,mat,cap);mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);mesh.frustumCulled=false;mesh.count=0;scene.add(mesh);return{mesh,flight};
 }
 const pointer={x:0,y:0,gesture:'orbit',last:-1e5};let releaseUntil=0,hands=[],lastTrackAt=-1e5,clock=0,heroDist=10;
+const GF={pinch:.32,fist:.55,point:.5,open:1.0,orbit:.8};
 function simulate(now,dt){
   clock+=dt;const live=now-lastTrackAt<620?hands:[];const interactive=live.length||now-pointer.last<3800;
   const count=Math.min(S.count,S.tier.maxFlock),asp=camera.aspect,camZ=camera.position.z,tanH=Math.tan(THREE.MathUtils.degToRad(camera.fov/2));
+  const H=live.length,sdt=Math.max(dt,.004);
   for(let i=0;i<count;i++){
-    const a=animals[i],hero=i===0,t=clock*a.rateOrbit+a.orbit;
-    const target=live.length?live[i%live.length]:pointer;
-    const g=S.behavior==='auto'?(now<releaseUntil?'release':interactive?target.gesture:'orbit'):S.behavior;
-    const spread=({gather:.19,pinch:.19,fist:.27,point:.34,follow:.36,release:1.32,open:1.32})[g]??.82;
-    let cx=0,cy=.10,sp=spread;
-    if(interactive){cx=target.x;cy=target.y;
-      if(g==='point'){cx=target.tipX??target.x;cy=target.tipY??target.y}
-      else if(g==='pinch'&&target.pinch){cx=target.pinch.x;cy=target.pinch.y}
-      else if(g==='open'&&target.pts){const tp=target.pts[hero?8:ORDER[Math.floor(i/Math.max(1,live.length))%21]];cx=tp.x;cy=tp.y;sp=.13}}
-    const radius=hero?.21:a.radius;
-    const tx=cx+Math.cos(t)*radius*sp*(interactive?.89:1.18),ty=cy+Math.sin(t+.53)*radius*sp*.71+(hero?-.065:.08*Math.sin(a.orbit));
-    const ease=1-Math.exp(-dt*(live.length?3.4:interactive?2:.95));
-    if(!a.init){a.x=tx;a.y=ty;a.init=true}
-    const dx=tx-a.x,dy=ty-a.y;a.x+=dx*ease;a.y+=dy*ease;
-    const z=a.depth+Math.sin(t*.8)*.55,halfH=(camZ-z)*tanH;
-    xf.position.set(a.x*halfH*asp,a.y*halfH+.055*Math.sin(a.phase),z);
-    const yawT=hero?-.67+.26*Math.sin(t*.63)+.33*Math.tanh(dx*3):Math.atan2(-Math.sin(t)*.95+dx*.8,.49+.56*Math.cos(t));
-    a.yaw+=Math.atan2(Math.sin(yawT-a.yaw),Math.cos(yawT-a.yaw))*(1-Math.exp(-dt*1.45));
-    a.bank+=((hero?.09:.2)*Math.sin(t)+Math.tanh(dx*2)*-.25-a.bank)*ease;
-    xf.rotation.set(-.10+.07*Math.sin(t+.8)-Math.tanh(dy)*.18,a.yaw,a.bank,'YXZ');
+    const a=animals[i],hero=i===0,t=clock*a.rateOrbit+a.orbit;let px,py,pz,handMode=false;
+    if(H&&S.behavior==='auto'){
+      // live hands: every animal flies a tilted 3D orbit around a palm or a fingertip
+      handMode=true;const hd=live[i%H],j=Math.floor(i/H),pts=hd.pts;
+      const size=clamp(Math.hypot((pts[9].x-pts[0].x)*asp,pts[9].y-pts[0].y),.1,.7);
+      const g=now<releaseUntil?'open':hd.gesture,gf=GF[g]??.8;
+      const onPalm=!hero&&(g==='fist'||g==='pinch'||j%5<2);
+      const c=g==='pinch'?hd.pinch:onPalm?hd:(hero||g==='point')?pts[8]:hd.tips[j%5];
+      const zc=hero?-1.5:a.zNear,hh=(camZ-zc)*tanH,w=clock*a.rateOrbit*7.5*a.dir+a.orbit;
+      const R=size*hh*(onPalm?1.25:.5)*(.65+a.radius*.7)*gf;
+      px=c.x*hh*asp+Math.cos(w)*R;py=c.y*hh+Math.sin(w)*R*a.tilt+.25*R*Math.sin(w*2.3+a.orbit);pz=zc+Math.sin(w)*R*a.zr;
+    }else{
+      const target=pointer;
+      const g=S.behavior==='auto'?(now<releaseUntil?'release':interactive?target.gesture:'orbit'):S.behavior;
+      const spread=({gather:.19,pinch:.19,fist:.27,point:.34,follow:.36,release:1.32,open:1.32})[g]??.82;
+      const ctr=H?live[i%H]:target,cx=(interactive||H)?ctr.x:0,cy=(interactive||H)?ctr.y:.10,radius=hero?.21:a.radius;
+      const tx=cx+Math.cos(t)*radius*spread*(interactive?.89:1.18),ty=cy+Math.sin(t+.53)*radius*spread*.71+(hero?-.065:.08*Math.sin(a.orbit));
+      pz=a.depth+Math.sin(t*.8)*.55;const hh=(camZ-pz)*tanH;px=tx*hh*asp;py=ty*hh;
+    }
+    if(!a.init){a.wx=px;a.wy=py;a.wz=pz;a.vx=a.vy=a.vz=0;a.init=true}
+    const ease=1-Math.exp(-dt*(handMode?3.2:interactive?2:.95)),ez=1-Math.exp(-dt*1.6);
+    const ox=a.wx,oy=a.wy,oz=a.wz;a.wx+=(px-a.wx)*ease;a.wy+=(py-a.wy)*ease;a.wz+=(pz-a.wz)*ez;
+    const kv=1-Math.exp(-dt*6);a.vx+=((a.wx-ox)/sdt-a.vx)*kv;a.vy+=((a.wy-oy)/sdt-a.vy)*kv;a.vz+=((a.wz-oz)/sdt-a.vz)*kv;
+    const halfH=(camZ-a.wz)*tanH;xf.position.set(a.wx,a.wy+.055*Math.sin(a.phase),a.wz);
+    const sp=Math.hypot(a.vx,a.vy,a.vz);let yawT,pitchT,bankT;
+    if(handMode||sp>1.2){const hz=Math.hypot(a.vx,a.vz);yawT=sp>.15?Math.atan2(a.vx,a.vz):a.yaw;pitchT=clamp(-Math.atan2(a.vy,hz+.001)*.75,-.7,.7)}
+    else{const dx=(px-a.wx)/(halfH*asp);yawT=hero?-.67+.26*Math.sin(t*.63)+.33*Math.tanh(dx*3):Math.atan2(-Math.sin(t)*.95+dx*.8,.49+.56*Math.cos(t));pitchT=-.10+.07*Math.sin(t+.8)}
+    const dyaw=Math.atan2(Math.sin(yawT-a.yaw),Math.cos(yawT-a.yaw)),ky=1-Math.exp(-dt*(handMode?5:1.45));a.yaw+=dyaw*ky;
+    bankT=handMode||sp>1.2?clamp(-dyaw*ky/sdt*.4,-1.15,1.15):(hero?.09:.2)*Math.sin(t);
+    a.bank+=(bankT-a.bank)*(1-Math.exp(-dt*4));a.pitch=(a.pitch||0)+(pitchT-(a.pitch||0))*(1-Math.exp(-dt*4));
+    xf.rotation.set(a.pitch,a.yaw,a.bank,'YXZ');
     xf.scale.setScalar(a.scale*Math.min(1,hero?halfH*asp*.44:1));xf.updateMatrix();
     const B=i<HERO?hi:lo,slot=i<HERO?i:i-HERO;B.mesh.setMatrixAt(slot,xf.matrix);
-    const glide=THREE.MathUtils.smoothstep(Math.sin(clock*.48+a.orbit),-.62,.26);
-    a.phase+=dt*a.rate*(.8+.2*glide);B.flight.setXYZW(slot,a.phase,.09+.67*glide,a.tone,0);
-    if(hero)heroDist=lerp(heroDist,camZ-z,1-Math.exp(-dt*3));
+    // flap hard when climbing or turning, glide when level or descending
+    const effort=clamp(.35+a.vy*.22+Math.abs(a.bank)*.5,0,1),cruise=THREE.MathUtils.smoothstep(Math.sin(clock*.48+a.orbit),-.62,.26);
+    const glide=handMode||sp>1.2?effort:cruise;a.amp=(a.amp??.5)+(glide-(a.amp??.5))*(1-Math.exp(-dt*3));
+    a.phase+=dt*a.rate*(.8+.35*a.amp);B.flight.setXYZW(slot,a.phase,.09+.67*a.amp,a.tone,0);
+    if(hero)heroDist=lerp(heroDist,camZ-a.wz,1-Math.exp(-dt*3));
   }
   hi.mesh.count=Math.min(HERO,count);lo.mesh.count=Math.max(0,count-HERO);
   for(const B of[hi,lo]){B.mesh.instanceMatrix.needsUpdate=true;B.flight.needsUpdate=true}
@@ -498,7 +513,7 @@ $('tier').value=S.tierName;$('tier').onchange=e=>setTier(e.target.value);
 $('mirror').onchange=e=>{S.mirror=e.target.checked;if(S.mode==='camera')plateU.uMirror.value=(S.mirror&&!S.rear)?1:0};
 $('rear').checked=S.rear;$('rear').onchange=e=>{S.rear=e.target.checked;if(S.mode==='camera'){S.mode='x';startCamera()}};
 $('guideOn').onchange=e=>{S.guide=e.target.checked};
-$('micRec').onchange=e=>S.micRec=e.target.checked;
+$('micRec').checked=S.micRec;$('guideOn').checked=S.guide;$('micRec').onchange=e=>S.micRec=e.target.checked;
 $('camBtn').onclick=startCamera;$('demoBtn').onclick=demo;$('clipInput').onchange=e=>{loadClip(e.target.files[0]);e.target.value=''};
 $('capOn').onchange=e=>{caps.on=e.target.checked;if(caps.on&&!caps.cues.length&&caps.src==='text'){if(!$('capText').value)$('capText').value=caps.lang==='ar-EG'?'السرب بيتبع إيدك\nافتح كفك وسيبهم يطيروا':'The flock follows your hand\nOpen your palm and let them go';caps.parse($('capText').value)}caps.mic(caps.on&&caps.src==='mic');caps.restart();caps.dirty=true};
 $('capText').oninput=e=>caps.parse(e.target.value);
@@ -558,6 +573,7 @@ async function init(){
   if(q.get('aspect')){S.aspect=q.get('aspect');setSeg('aspect',S.aspect);resize()}
   boot(1,'Ready');$('boot').classList.add('off');setTimeout(()=>$('boot').remove(),700);
   demo();wake();requestAnimationFrame(frame);
+  if(!q.has('demo'))startCamera();
   window.app={S,caps,fakeHands:onResults,resize,applyLook,startRec,stopRec,loadClip,pointer,get size(){return[W,H]}};
 }
 init().catch(e=>{console.error(e);boot(0,'Could not start: '+(e.message||e))});
